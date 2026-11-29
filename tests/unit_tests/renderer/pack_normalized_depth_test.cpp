@@ -95,7 +95,7 @@ TEST_CASE(
     "packNormalizedDepth-exhaustive-minus1-to-1",
     "[pack_normalized_depth]")
 {
-  float prev = -2.f;
+  float prev = 0.f;
   for (uint32_t payload = 0; payload < PayloadCount; ++payload)
   {
     const float depth = gl_path::packNormalizedDepth(
@@ -106,13 +106,13 @@ TEST_CASE(
     // The payload never reaches the depth buffer's 24th bit, which here
     // shows up as the value staying in the lower half: -1..0.
     REQUIRE(depth < 0.f);
-    // GL's -1..+1 maps to the same fixed-point slot after the viewport
-    // transform halves it and shifts it up.
-    REQUIRE(hardwareStores((depth + 1.f) * .5f) == payload);
+    // GL uses GL_LESS against clearDepth(1), so payloads descend from 0x7fffff
+    // down to 0 after the viewport transform halves and shifts -1..0 to 0..0.5.
+    REQUIRE(hardwareStores((depth + 1.f) * .5f) == (PayloadCount - 1) - payload);
     const float d = static_cast<float>(payload);
-    REQUIRE(depth == (d + .5f) * (1.f / 8388608.f) - 1.f);
-    REQUIRE(depth == std::ldexp(d + .5f, -23) - 1.f);
-    REQUIRE(depth > prev);
+    REQUIRE(depth == -(d + .5f) * (1.f / 8388608.f));
+    REQUIRE(depth == -std::ldexp(d + .5f, -23));
+    REQUIRE(depth < prev);
     prev = depth;
   }
 }
@@ -122,10 +122,10 @@ TEST_CASE("packNormalizedDepth-scale-and-bias", "[pack_normalized_depth]")
   // The shader assembles its scale and bias from bit patterns rather than
   // trusting a compiler to fold "1. / 16777216." exactly. These are the
   // values those patterns have to be.
-  CHECK(uintBitsToFloat(0x33800000u) == 1.f / 16777216.f); // 2^-24
-  CHECK(uintBitsToFloat(0x33000000u) == .5f / 16777216.f); // 2^-25
-  CHECK(uintBitsToFloat(0x34000000u) == 1.f / 8388608.f);  // 2^-23
-  CHECK(uintBitsToFloat(0xbf7fffffu) == .5f / 8388608.f - 1.f);
+  CHECK(uintBitsToFloat(0x33800000u) == 1.f / 16777216.f);   // 2^-24
+  CHECK(uintBitsToFloat(0x33000000u) == .5f / 16777216.f);   // 2^-25
+  CHECK(uintBitsToFloat(0xb4000000u) == -1.f / 8388608.f);   // -2^-23
+  CHECK(uintBitsToFloat(0xb3800000u) == -.5f / 8388608.f);   // -2^-24
 }
 
 TEST_CASE(

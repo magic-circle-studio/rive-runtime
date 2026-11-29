@@ -16,8 +16,14 @@ void GLState::invalidate()
   // PLS only ever culls the CCW face when culling is enabled.
   glFrontFace(GL_CW);
   glDepthRangef(0, 1);
-  glDepthFunc(GL_GREATER);
-  glClearDepthf(0);
+  // Use standard GL_LESS / clearDepth(1) depth ordering (with inverted
+  // packNormalizedDepth in common.glsl). On Adreno 6xx native GLES drivers
+  // (e.g. Adreno 618/619 under Android WebView), GL_GREATER / clearDepth(0)
+  // combined with end-of-pass glInvalidateFramebuffer(DEPTH, STENCIL) leaves
+  // stale LRZ across bin row wraps whenever align32(width) % binWidth != 0,
+  // culling vertical strips in bin column 0 on subsequent frames.
+  glDepthFunc(GL_LESS);
+  glClearDepthf(1);
   glClearStencil(0);
 
   // ANGLE_shader_pixel_local_storage doesn't allow dither.
