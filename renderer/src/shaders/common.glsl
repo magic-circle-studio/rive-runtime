@@ -433,11 +433,16 @@ INLINE float packNormalizedDepth(uint zIndex15, uint coverage8)
 {
   float depth = float((zIndex15 << DEPTH_COVERAGE_BIT_COUNT) | coverage8);
     #if defined(GLSL) && !defined(@TARGET_SPIRV)
-  // GL expects depth values normalized to -1..+1:
+  // GL expects depth values normalized to -1..+1 and tests with GL_LESS against
+  // clearDepth(1) to avoid an Adreno 6xx native-GLES LRZ bug with GL_GREATER +
+  // glInvalidateFramebuffer(DEPTH, STENCIL). Map payload [0, 2^23 - 1] strictly
+  // decreasing in (-1, 0) so the viewport transform (z + 1) * .5 lands in
+  // (0, .5) where float32 preserves the .5 half-step and rounds every payload
+  // to exact D24 = 0x7fffff - payload:
   //
-  //   (depth + .5) * 2^-23 - 1
+  //   -(depth + .5) * 2^-23
   //
-  return depth * uintBitsToFloat(0x34000000u) + uintBitsToFloat(0xbf7fffffu);
+  return depth * uintBitsToFloat(0xb4000000u) + uintBitsToFloat(0xb3800000u);
     #else
   // Everybody else expects depth values normalized to 0..1:
   //
