@@ -92,32 +92,30 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   bool isOuterCubicPatch = (vertexIdx & VERTEX_FLAG_OUTER_CUBIC_FILL) != 0;
   bool isAAPolarStroke = (vertexIdx & VERTEX_FLAG_AA_POLAR_STROKE) != 0;
 
-  int patchStrideLog2;
   #if defined(@DS_POLAR_STROKE) || defined(@DS_HAIRLINE_STROKE)
   if (isStroke())
   {
     // Strokes (and hairlines) get their baseVertex indirectly via the virtual
     // patch buffer. This indirection allows us to batch multiple overlapping
     // ranges and subpass flags together in a single draw command.
-    patchStrideLog2 = DS_STROKE_PATCH_STRIDE_LOG2(isAAPolarStroke);
     int virtualVertexIdxNoFlags = vertexIdx & VERTEX_IDX_MASK;
     // The real vertexIdx gets its baseVertex from the virtual patch buffer
     // (flags and tessellation base index), and its localVertexOffset from the
     // virtual vertexIdx.
-    uint virtualPatchIdx = uint(virtualVertexIdxNoFlags >> patchStrideLog2);
-    int localVertexOffset = virtualVertexIdxNoFlags &
-                            ((1 << patchStrideLog2) - 1);
+    uint virtualPatchIdx = uint(
+        isAAPolarStroke
+            ? (virtualVertexIdxNoFlags >> DS_AA_STROKE_STRIDE_LOG2)
+            : (virtualVertexIdxNoFlags >> DS_STROKE_STRIDE_LOG2));
+    int localVertexOffset =
+        isAAPolarStroke
+            ? (virtualVertexIdxNoFlags & ((1 << DS_AA_STROKE_STRIDE_LOG2) - 1))
+            : (virtualVertexIdxNoFlags & ((1 << DS_STROKE_STRIDE_LOG2) - 1));
     vertexIdx = int(STORAGE_BUFFER_LOAD1(
                     @virtualPatchBuffer,
                     virtualPatchIdx)) +
                 localVertexOffset;
   }
-  else
   #endif
-  {
-    // Fills have their baseVertex built in directly to _vertexIdx.
-    patchStrideLog2 = DS_FILL_PATCH_STRIDE_LOG2(isOuterCubicPatch);
-  }
 
   // These flags are not valid until after virtual patch resolution.
   bool colorWriteDisabled = (vertexIdx & VERTEX_FLAG_DISABLE_COLOR_WRITE) != 0;
@@ -131,8 +129,14 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   // NOTE: The patches don't actually have pow2 numbers of vertices; the index
   // buffers just never reference those vertex IDs between the end of one
   // patch and the beginning of another.
-  int patchIdx = vertexIdxNoFlags >> patchStrideLog2;
-  int patchVertexIdx = vertexIdxNoFlags & ((1 << patchStrideLog2) - 1);
+  //
+  // Use compile-time constant shifts/masks instead of dynamic-width
+  // `(x >> strideLog2)` / `(x & ((1 << strideLog2) - 1))` and avoid the
+  // self-aliasing `isFillMidpointVertex` movc chain: Intel Gen 7/7.5 D3D11
+  // drivers (Ivy Bridge / Haswell `igd10iumd64.dll`) miscompile FXC's
+  // dynamic-width `ubfe` sequence in this vertex shader, corrupting both
+  // `isFillMidpointVertex` and `colorWriteDisabled`.
+  int patchIdx;
   float outset = .0;
   float coverage = 1.;
   bool isFillMidpointVertex = false;
@@ -140,8 +144,14 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   int patchTessVertexStride;
   if (isStroke())
   {
-    int lanesPerSpokeLog2 = DS_STROKE_LANES_PER_SPOKE_LOG2(isAAPolarStroke);
-    int lane = patchVertexIdx & ((1 << lanesPerSpokeLog2) - 1);
+    patchIdx = isAAPolarStroke
+                   ? (vertexIdxNoFlags >> DS_AA_STROKE_STRIDE_LOG2)
+                   : (vertexIdxNoFlags >> DS_STROKE_STRIDE_LOG2);
+    int patchVertexIdx =
+        isAAPolarStroke
+            ? (vertexIdxNoFlags & ((1 << DS_AA_STROKE_STRIDE_LOG2) - 1))
+            : (vertexIdxNoFlags & ((1 << DS_STROKE_STRIDE_LOG2) - 1));
+    int lane = isAAPolarStroke ? (patchVertexIdx & 3) : (patchVertexIdx & 1);
     if (isPolarStroke && !isAAPolarStroke)
     {
       // Non-AA strokes only draw the solid body band (no AA bands).
@@ -150,22 +160,43 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
     }
     outset = lane < 2 ? 1. : -1.;
     coverage = (lane == 0 || lane == 3) ? .0 : 1.;
-    patchSpokeIdx = patchVertexIdx >> lanesPerSpokeLog2;
+    patchSpokeIdx =
+        isAAPolarStroke ? (patchVertexIdx >> 2) : (patchVertexIdx >> 1);
     patchTessVertexStride = int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
   }
   else
   {
-    isFillMidpointVertex = !isOuterCubicPatch &&
-                           patchVertexIdx == DS_MIDPOINT_VERTEX_IDX;
-    patchSpokeIdx = isFillMidpointVertex ? 0 : patchVertexIdx;
-    patchTessVertexStride =
-        isOuterCubicPatch
-            // outerCubics tessellate a redundant bowtie vertex at the end
-            // of every patch (for AA), which is never referenced by the
-            // depthStencil fill index buffers. But we still need to stride
-            // over it when indexing into the tessellation texture.
-            ? int(OUTER_CUBIC_PATCH_SEGMENT_SPAN_PLUS_BOWTIE)
-            : int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
+    int patchVertexIdx;
+    if (isOuterCubicPatch)
+    {
+      patchIdx = vertexIdxNoFlags >> DS_OUTER_CUBIC_STRIDE_LOG2;
+      patchVertexIdx =
+          vertexIdxNoFlags & ((1 << DS_OUTER_CUBIC_STRIDE_LOG2) - 1);
+      isFillMidpointVertex = false;
+      patchSpokeIdx = patchVertexIdx;
+      // outerCubics tessellate a redundant bowtie vertex at the end
+      // of every patch (for AA), which is never referenced by the
+      // depthStencil fill index buffers. But we still need to stride
+      // over it when indexing into the tessellation texture.
+      patchTessVertexStride = int(OUTER_CUBIC_PATCH_SEGMENT_SPAN_PLUS_BOWTIE);
+    }
+    else
+    {
+      patchIdx = vertexIdxNoFlags >> DS_MIDPOINT_FAN_STRIDE_LOG2;
+      patchVertexIdx =
+          vertexIdxNoFlags & ((1 << DS_MIDPOINT_FAN_STRIDE_LOG2) - 1);
+      if (patchVertexIdx == DS_MIDPOINT_VERTEX_IDX)
+      {
+        isFillMidpointVertex = true;
+        patchSpokeIdx = 0;
+      }
+      else
+      {
+        isFillMidpointVertex = false;
+        patchSpokeIdx = patchVertexIdx;
+      }
+      patchTessVertexStride = int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
+    }
   }
 
   // Fetch our tessellation spoke.
