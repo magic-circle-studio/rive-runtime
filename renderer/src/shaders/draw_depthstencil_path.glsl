@@ -93,23 +93,20 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   bool isAAPolarStroke = (vertexIdx & VERTEX_FLAG_AA_POLAR_STROKE) != 0;
 
   #if defined(@DS_POLAR_STROKE) || defined(@DS_HAIRLINE_STROKE)
+  int patchStrideLog2 = 0;
   if (isStroke())
   {
     // Strokes (and hairlines) get their baseVertex indirectly via the virtual
     // patch buffer. This indirection allows us to batch multiple overlapping
     // ranges and subpass flags together in a single draw command.
+    patchStrideLog2 = DS_STROKE_PATCH_STRIDE_LOG2(isAAPolarStroke);
     int virtualVertexIdxNoFlags = vertexIdx & VERTEX_IDX_MASK;
     // The real vertexIdx gets its baseVertex from the virtual patch buffer
     // (flags and tessellation base index), and its localVertexOffset from the
     // virtual vertexIdx.
-    uint virtualPatchIdx = uint(
-        isAAPolarStroke
-            ? (virtualVertexIdxNoFlags >> DS_AA_STROKE_STRIDE_LOG2)
-            : (virtualVertexIdxNoFlags >> DS_STROKE_STRIDE_LOG2));
-    int localVertexOffset =
-        isAAPolarStroke
-            ? (virtualVertexIdxNoFlags & ((1 << DS_AA_STROKE_STRIDE_LOG2) - 1))
-            : (virtualVertexIdxNoFlags & ((1 << DS_STROKE_STRIDE_LOG2) - 1));
+    uint virtualPatchIdx = uint(virtualVertexIdxNoFlags >> patchStrideLog2);
+    int localVertexOffset = virtualVertexIdxNoFlags &
+                            ((1 << patchStrideLog2) - 1);
     vertexIdx = int(STORAGE_BUFFER_LOAD1(
                     @virtualPatchBuffer,
                     virtualPatchIdx)) +
@@ -129,29 +126,23 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   // NOTE: The patches don't actually have pow2 numbers of vertices; the index
   // buffers just never reference those vertex IDs between the end of one
   // patch and the beginning of another.
-  //
-  // Use compile-time constant shifts/masks instead of dynamic-width
-  // `(x >> strideLog2)` / `(x & ((1 << strideLog2) - 1))` and avoid the
-  // self-aliasing `isFillMidpointVertex` movc chain: Intel Gen 7/7.5 D3D11
-  // drivers (Ivy Bridge / Haswell `igd10iumd64.dll`) miscompile FXC's
-  // dynamic-width `ubfe` sequence in this vertex shader, corrupting both
-  // `isFillMidpointVertex` and `colorWriteDisabled`.
   int patchIdx;
   float outset = .0;
   float coverage = 1.;
   bool isFillMidpointVertex = false;
   int patchSpokeIdx;
   int patchTessVertexStride;
+  #if defined(@DS_POLAR_STROKE) || defined(@DS_HAIRLINE_STROKE)
   if (isStroke())
   {
-    patchIdx = isAAPolarStroke
-                   ? (vertexIdxNoFlags >> DS_AA_STROKE_STRIDE_LOG2)
-                   : (vertexIdxNoFlags >> DS_STROKE_STRIDE_LOG2);
-    int patchVertexIdx =
-        isAAPolarStroke
-            ? (vertexIdxNoFlags & ((1 << DS_AA_STROKE_STRIDE_LOG2) - 1))
-            : (vertexIdxNoFlags & ((1 << DS_STROKE_STRIDE_LOG2) - 1));
-    int lane = isAAPolarStroke ? (patchVertexIdx & 3) : (patchVertexIdx & 1);
+    // Keep upstream's dynamic patchStrideLog2/lanesPerSpokeLog2 decode on the
+    // stroke path: Intel Gen 7/7.5 D3D11 drivers handle it cleanly, whereas
+    // replacing it with a chain of isAAPolarStroke ternaries miscompiles
+    // patchIdx into the wrong stride.
+    patchIdx = vertexIdxNoFlags >> patchStrideLog2;
+    int patchVertexIdx = vertexIdxNoFlags & ((1 << patchStrideLog2) - 1);
+    int lanesPerSpokeLog2 = DS_STROKE_LANES_PER_SPOKE_LOG2(isAAPolarStroke);
+    int lane = patchVertexIdx & ((1 << lanesPerSpokeLog2) - 1);
     if (isPolarStroke && !isAAPolarStroke)
     {
       // Non-AA strokes only draw the solid body band (no AA bands).
@@ -160,12 +151,18 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
     }
     outset = lane < 2 ? 1. : -1.;
     coverage = (lane == 0 || lane == 3) ? .0 : 1.;
-    patchSpokeIdx =
-        isAAPolarStroke ? (patchVertexIdx >> 2) : (patchVertexIdx >> 1);
+    patchSpokeIdx = patchVertexIdx >> lanesPerSpokeLog2;
     patchTessVertexStride = int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
   }
   else
+  #endif
   {
+    // Use compile-time constant shifts/masks instead of dynamic-width
+    // `(x >> strideLog2)` / `(x & ((1 << strideLog2) - 1))` and branch
+    // explicitly on isOuterCubicPatch: Intel Gen 7/7.5 D3D11 drivers (Ivy
+    // Bridge / Haswell `igd10iumd64.dll`) miscompile FXC's dynamic-width
+    // `ubfe` + self-aliasing `isFillMidpointVertex` movc chain on MSAA fills,
+    // corrupting both midpoint vertex positions and `colorWriteDisabled`.
     int patchVertexIdx;
     if (isOuterCubicPatch)
     {
