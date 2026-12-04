@@ -1238,17 +1238,27 @@ void RenderContextGLImpl::resizeTessellationTexture(
     uint32_t height)
 {
   glDeleteTextures(1, &m_tessVertexTexture);
+  m_tessellateRenderTexture = glutils::Texture::Zero();
   if (width == 0 || height == 0)
   {
     m_tessVertexTexture = 0;
   }
   else
   {
-    glGenTextures(1, &m_tessVertexTexture);
     glActiveTexture(GL_TEXTURE0 + TESS_VERTEX_TEXTURE_IDX);
-    glBindTexture(GL_TEXTURE_2D, m_tessVertexTexture);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, width, height);
-    glutils::SetTexture2DSamplingParams(GL_NEAREST, GL_NEAREST);
+    auto allocate = [=](GLuint textureID) {
+      glBindTexture(GL_TEXTURE_2D, textureID);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, width, height);
+      glutils::SetTexture2DSamplingParams(GL_NEAREST, GL_NEAREST);
+    };
+    if (m_capabilities.avoidSamplingTessellationRenderTarget)
+    {
+      m_tessellateRenderTexture = glutils::Texture();
+      allocate(m_tessellateRenderTexture);
+    }
+    // Allocated last so it stays bound for sampling; flush() doesn't rebind it.
+    glGenTextures(1, &m_tessVertexTexture);
+    allocate(m_tessVertexTexture);
   }
 
   glBindFramebuffer(GL_FRAMEBUFFER, m_tessellateFBO);
@@ -1256,8 +1266,29 @@ void RenderContextGLImpl::resizeTessellationTexture(
       GL_FRAMEBUFFER,
       GL_COLOR_ATTACHMENT0,
       GL_TEXTURE_2D,
-      m_tessVertexTexture,
+      m_capabilities.avoidSamplingTessellationRenderTarget
+          ? static_cast<GLuint>(m_tessellateRenderTexture)
+          : m_tessVertexTexture,
       0);
+
+  if (m_capabilities.avoidSamplingTessellationRenderTarget)
+  {
+    if (m_tessellateCopyFBO == 0 && m_tessVertexTexture != 0)
+    {
+      m_tessellateCopyFBO = glutils::Framebuffer();
+    }
+    if (m_tessellateCopyFBO != 0)
+    {
+      glBindFramebuffer(GL_FRAMEBUFFER, m_tessellateCopyFBO);
+      glFramebufferTexture2D(
+          GL_FRAMEBUFFER,
+          GL_COLOR_ATTACHMENT0,
+          GL_TEXTURE_2D,
+          m_tessVertexTexture,
+          0);
+    }
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void RenderContextGLImpl::FeatherAtlasProgram::compile(
@@ -2541,6 +2572,16 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
           0,
           chunkInstanceCount);
     }
+    if (m_capabilities.avoidSamplingTessellationRenderTarget)
+    {
+      glBindFramebuffer(GL_READ_FRAMEBUFFER, m_tessellateFBO);
+      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_tessellateCopyFBO);
+      glutils::BlitFramebuffer(
+          IAABB::MakeWH<uint32_t>(gpu::kTessTextureWidth, desc.tessDataHeight),
+          desc.tessDataHeight,
+          /*bottomUp=*/false);
+      glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
   }
 
   // Render the feather atlas if we have any offscreen feathers.
@@ -3675,6 +3716,8 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
   capabilities.isMali = strstr(rendererString, "Mali");
   capabilities.isPowerVR = strstr(rendererString, "PowerVR");
   capabilities.isIntel = strstr(rendererString, "Intel");
+  capabilities.avoidSamplingTessellationRenderTarget =
+      capabilities.isIntel && strstr(rendererString, "Direct3D11") != nullptr;
   capabilities.avoidTexSubImage2DOnInFlightTextures = capabilities.isMali;
 #ifdef RIVE_ANDROID
   capabilities

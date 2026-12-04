@@ -342,6 +342,11 @@ private:
   glutils::Buffer m_tessSpanIndexBuffer;
   glutils::Framebuffer m_tessellateFBO;
   GLuint m_tessVertexTexture = 0;
+  // With avoidSamplingTessellationRenderTarget, m_tessellateFBO renders into
+  // m_tessellateRenderTexture, and flush() blits that through
+  // m_tessellateCopyFBO into m_tessVertexTexture.
+  glutils::Texture m_tessellateRenderTexture = glutils::Texture::Zero();
+  glutils::Framebuffer m_tessellateCopyFBO = glutils::Framebuffer::Zero();
 
   // Renders feathers to the feather atlas texture.
   class FeatherAtlasProgram

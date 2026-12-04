@@ -208,6 +208,10 @@ struct GLCapabilities
   // Android ANGLE backed by SwiftShader can corrupt memory when resolving
   // partial framebuffer regions. Resolve the full target as a workaround.
   bool avoidPartialFramebufferBlits;
+  // On Intel D3D11, vertex shaders appear to read zeroed or stale texels from
+  // the RGBA32UI tessellation texture right after it is rendered to. Render
+  // into a second texture instead, and blit it into the one they sample.
+  bool avoidSamplingTessellationRenderTarget;
 
   // Extensions
   bool ANGLE_base_vertex_base_instance_shader_builtin : 1;
