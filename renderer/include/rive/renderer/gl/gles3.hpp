@@ -212,6 +212,11 @@ struct GLCapabilities
   // the RGBA32UI tessellation texture right after it is rendered to. Render
   // into a second texture instead, and blit it into the one they sample.
   bool avoidSamplingTessellationRenderTarget;
+  // On Arm Mali-G1 (e.g. vivo V2515/V2548A Mali-G1-Ultra MC12), sampling the
+  // RGBA32UI tessellation target after glInvalidateFramebuffer
+  // (LOAD_OP_DONT_CARE) corrupts subsequent draws. Explicitly clear
+  // COLOR_ATTACHMENT0 to zero before tessellation draws.
+  bool clearTessellationRenderTarget;
 
   // Extensions
   bool ANGLE_base_vertex_base_instance_shader_builtin : 1;

@@ -2539,6 +2539,11 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
     m_state->bindVAO(m_tessellateVAO);
     GLenum colorAttachment0 = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &colorAttachment0);
+    if (m_capabilities.clearTessellationRenderTarget)
+    {
+      constexpr GLuint kZeroU32[4] = {0, 0, 0, 0};
+      glClearBufferuiv(GL_COLOR, 0, kZeroU32);
+    }
     for (auto [chunkInstanceCount, chunkBaseInstance] : RangeChunker(
              desc.tessVertexSpanCount,
              math::lossless_numeric_cast<uint32_t>(desc.firstTessVertexSpan),
@@ -3636,6 +3641,42 @@ static bool is_pre_gen9_intel(const char* rendererString)
   }
 }
 
+// Matches Arm's Mali-G1 family (e.g. "Mali-G1-Ultra MC12" on MediaTek
+// Dimensity 9500, including inside ANGLE's renderer string), using word
+// boundaries so "Mali-G10" and other Mali-G models do not match.
+static bool is_mali_g1_renderer(const char* rendererString)
+{
+  if (rendererString == nullptr)
+  {
+    return false;
+  }
+  auto isWordChar = [](char c) {
+    auto uc = static_cast<unsigned char>(c);
+    return isalnum(uc) != 0 || c == '_';
+  };
+  constexpr char kPrefix[] = "mali-g1";
+  constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+  for (const char* p = rendererString; *p != '\0'; ++p)
+  {
+    if (p > rendererString && isWordChar(p[-1]))
+    {
+      continue;
+    }
+    size_t i = 0;
+    while (i < kPrefixLen &&
+           tolower(static_cast<unsigned char>(p[i])) == kPrefix[i])
+    {
+      ++i;
+    }
+    if (i == kPrefixLen &&
+        (p[kPrefixLen] == '\0' || !isWordChar(p[kPrefixLen])))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The sscanf subset these fixed version strings need, %u and whitespace, so
 // the wasm does not link all of scanf. Returns how many values it read.
 static int scanVersion(
@@ -3718,6 +3759,8 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
   capabilities.isIntel = strstr(rendererString, "Intel");
   capabilities.avoidSamplingTessellationRenderTarget =
       capabilities.isIntel && strstr(rendererString, "Direct3D11") != nullptr;
+  capabilities.clearTessellationRenderTarget =
+      is_mali_g1_renderer(rendererString);
   capabilities.avoidTexSubImage2DOnInFlightTextures = capabilities.isMali;
 #ifdef RIVE_ANDROID
   capabilities
